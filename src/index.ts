@@ -726,12 +726,27 @@ const TOOLS = [
   },
   {
     name: "analysis",
-    description: "Statistical analysis and data summaries. (Phase 1: placeholder — not yet wired.)",
+    description: "Statistical analysis: describe (summary stats of data), corr (Pearson matrix across series), groupby (per-group stats of data by groups).",
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["describe", "corr", "groupby"] },
-        data: { type: "array", items: { type: "number" } },
+        action: { type: "string", enum: ["describe", "corr", "groupby"], default: "describe" },
+        data: { type: "array", items: { type: "number" }, description: "Numeric data for describe/groupby" },
+        series: {
+          type: "array",
+          description: "Named numeric series for corr (equal lengths, >= 2 series)",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              data: { type: "array", items: { type: "number" } },
+            },
+            required: ["data"],
+            additionalProperties: false,
+          },
+          minItems: 2,
+        },
+        groups: { type: "array", items: { type: "string" }, description: "Group label per data element for groupby (same length as data)" },
         render: { type: "object", properties: { format: { type: "string", enum: ["png", "svg", "json", "link", "html"] } }, additionalProperties: false },
       },
       additionalProperties: false,
