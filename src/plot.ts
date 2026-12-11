@@ -105,7 +105,7 @@ export function applySeriesTransformsWithTrace(
     const skipped = _warnings.length > warnBefore; // transform emitted a warning → it was skipped/partial
     stages.push({
       name: transformStageName(t),
-      method: t.method ?? t.window ? String(t.window ?? "") : undefined,
+      method: t.type === "smooth" || t.type === "rolling_average" ? String(t.window ?? 3) : undefined,
       input: before,
       output: after,
       detail: buildStageDetail(t),
@@ -401,7 +401,7 @@ export type TransformType = "normalize" | "smooth" | "filter" | "rolling_average
 export interface NormalizeTransform {
   type: "normalize";
   method?: "minmax" | "zscore" | "maxabs";
-  target?: "x" | "y";
+  target?: "x" | "y" | "both";
 }
 
 export interface SmoothTransform {
@@ -426,7 +426,7 @@ export interface RollingAverageTransform {
 
 export interface DownsampleTransform {
   type: "downsample";
-  method?: "uniform";
+  method?: "uniform" | "minmax";
   maxPoints: number;
 }
 
