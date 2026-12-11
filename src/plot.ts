@@ -1305,7 +1305,16 @@ export function buildSeriesPlot(args: Record<string, unknown>): PlotSpec {
     warnings.push({ type: "performance", message: "large dataset without downsampling may impact rendering", detail: { points: totalRawPoints } });
   }
 
+  const policyRaw = args.transform_policy ?? args.transformPolicy;
+  const policy: TransformPolicy | undefined = (policyRaw === "strict" || policyRaw === "best-effort") ? policyRaw : undefined;
+  const warnBeforeTransforms = warnings.length;
   const { transformedSeries, allStages } = collectSeriesTransforms(series, warnings, debug);
+  if (policy === "strict") {
+    const skipped = warnings.slice(warnBeforeTransforms).filter((w) => w.type === "transform");
+    if (skipped.length > 0) {
+      throw new Error(`transform_policy=strict: ${skipped[0].message}`);
+    }
+  }
   const transformedSpec: PlotSpec = {
     title: safeTitle(args.title, "Series Plot"),
     xlabel: safeLabel(args.xlabel, "x"),
@@ -1319,7 +1328,7 @@ export function buildSeriesPlot(args: Record<string, unknown>): PlotSpec {
     ...calculateBounds(transformedSeries, annotations, barStyle, yScale),
     warnings: warnings.length > 0 ? warnings : undefined,
     debug: debug && allStages.length > 0 ? { stages: allStages } : undefined,
-    transform_policy: (args.transform_policy === "strict" || args.transform_policy === "best-effort") ? args.transform_policy : undefined,
+    transform_policy: policy,
   };
   return transformedSpec;
 }

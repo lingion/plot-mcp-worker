@@ -2253,7 +2253,7 @@ function normalizePayload(args: Record<string, unknown>, path: string): Record<s
     bar_style: args.bar_style,
     categories: args.categories,
     debug: args.debug,
-    transform_policy: args.transform_policy,
+    transform_policy: args.transform_policy ?? args.transformPolicy,
   };
 }
 
