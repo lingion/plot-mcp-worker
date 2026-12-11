@@ -1,5 +1,5 @@
 import { Parser } from "expr-eval";
-import { DEFAULT_PALETTE, MAX_EXPR_LENGTH, MAX_LABEL_LENGTH, MAX_POINTS, MAX_SERIES, MAX_TITLE_LENGTH, MIN_POINTS } from "./constants";
+import { DEFAULT_PALETTE, MAX_EXPR_LENGTH, MAX_LABEL_LENGTH, MAX_POINTS, MAX_SERIES, MAX_SUBPLOT_CELLS, MAX_SUBPLOT_COLS, MAX_SUBPLOT_GAP, MAX_SUBPLOT_ROWS, MAX_TITLE_LENGTH, MIN_POINTS } from "./constants";
 import { arrayMax, arrayMin, clamp, ensureArray, limitText, parseInteger, parseNumber } from "./utils";
 
 export type PlotPoint = { x: number; y: number };
@@ -1454,9 +1454,13 @@ export function buildSubplot(args: Record<string, unknown>): MultiPlotResult {
   const rows = Math.max(1, parseInteger(args.rows, 2));
   const cols = Math.max(1, parseInteger(args.cols, 2));
   const gap = Math.max(0, parseInteger(args.gap, 20));
+  if (rows > MAX_SUBPLOT_ROWS) throw new Error(`too many subplot rows (max ${MAX_SUBPLOT_ROWS})`);
+  if (cols > MAX_SUBPLOT_COLS) throw new Error(`too many subplot cols (max ${MAX_SUBPLOT_COLS})`);
+  if (gap > MAX_SUBPLOT_GAP) throw new Error(`subplot gap too large (max ${MAX_SUBPLOT_GAP})`);
   const sharedX = Boolean(args.sharedX);
   const sharedY = Boolean(args.sharedY);
   const rawPlots = ensureArray<unknown>(args.plots);
+  if (rawPlots.length > MAX_SUBPLOT_CELLS) throw new Error(`too many subplot cells (max ${MAX_SUBPLOT_CELLS})`);
 
   // Constants for single-plot dimensions
   const OUTER_W = 800;
@@ -1470,6 +1474,8 @@ export function buildSubplot(args: Record<string, unknown>): MultiPlotResult {
     const plot = (rawPlot && typeof rawPlot === "object") ? rawPlot as Record<string, unknown> : {};
     const row = parseInteger(plot.row, Math.floor(index / cols));
     const col = parseInteger(plot.col, index % cols);
+    if (row < 0 || row >= rows) throw new Error(`plot ${index + 1} row ${row} out of range (0..${rows - 1})`);
+    if (col < 0 || col >= cols) throw new Error(`plot ${index + 1} col ${col} out of range (0..${cols - 1})`);
     const subArgs: Record<string, unknown> = {
       ...plot,
       title: plot.title,
