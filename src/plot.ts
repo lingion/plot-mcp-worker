@@ -1,6 +1,6 @@
 import { Parser } from "expr-eval";
 import { DEFAULT_PALETTE, MAX_EXPR_LENGTH, MAX_LABEL_LENGTH, MAX_POINTS, MAX_SERIES, MAX_TITLE_LENGTH, MIN_POINTS } from "./constants";
-import { clamp, ensureArray, limitText, parseInteger, parseNumber } from "./utils";
+import { arrayMax, arrayMin, clamp, ensureArray, limitText, parseInteger, parseNumber } from "./utils";
 
 export type PlotPoint = { x: number; y: number };
 export type PlotSeriesType = "line" | "scatter" | "line+scatter" | "bar";
@@ -213,8 +213,8 @@ function applyNormalize(s: NormalizedSeries, t: NormalizeTransform, warnings: st
 
 function normalizeArray(vals: number[], method: "minmax" | "zscore" | "maxabs"): number[] {
   if (method === "minmax") {
-    const mn = Math.min(...vals);
-    const mx = Math.max(...vals);
+    const mn = arrayMin(vals);
+    const mx = arrayMax(vals);
     if (mx === mn) return vals.map(() => 0.5);
     return vals.map(v => (v - mn) / (mx - mn));
   }
@@ -227,7 +227,7 @@ function normalizeArray(vals: number[], method: "minmax" | "zscore" | "maxabs"):
     return vals.map(v => (v - mean) / std);
   }
   // maxabs
-  const maxAbs = Math.max(...vals.map(Math.abs));
+  const maxAbs = arrayMax(vals.map(Math.abs));
   if (maxAbs === 0) return vals.map(() => 0);
   return vals.map(v => v / maxAbs);
 }
@@ -731,10 +731,10 @@ function calculateBounds(series: NormalizedSeries[], annotations: PlotAnnotation
     }
   }
 
-    let xMin = xs.length ? Math.min(...xs) : -1;
-  let xMax = xs.length ? Math.max(...xs) : 1;
-  let yMin = ys.length ? Math.min(...ys) : -1;
-  let yMax = ys.length ? Math.max(...ys) : 1;
+    let xMin = xs.length ? arrayMin(xs) : -1;
+  let xMax = xs.length ? arrayMax(xs) : 1;
+  let yMin = ys.length ? arrayMin(ys) : -1;
+  let yMax = ys.length ? arrayMax(ys) : 1;
 
   // Clamp extreme y-values for expression plots (e.g., tan(x) near asymptotes)
   // Use IQR-based outlier detection: discard values beyond 3×IQR from quartiles
@@ -748,8 +748,8 @@ function calculateBounds(series: NormalizedSeries[], annotations: PlotAnnotation
       const upperBound = q3 + 3 * iqr;
       const clamped = ys.filter(v => v >= lowerBound && v <= upperBound);
       if (clamped.length > sorted.length * 0.5) {
-        yMin = Math.min(...clamped);
-        yMax = Math.max(...clamped);
+        yMin = arrayMin(clamped);
+        yMax = arrayMax(clamped);
       }
     }
   }
@@ -966,11 +966,11 @@ function buildBoxGroup(record: Record<string, unknown>, index: number): BoxPlotG
     name: safeLabel(record.name, `Group ${index + 1}`),
     color: typeof record.color === "string" && record.color ? record.color : DEFAULT_PALETTE[index % DEFAULT_PALETTE.length],
     values,
-    min: Math.min(...values),
+    min: arrayMin(values),
     q1: stats.q1,
     median: stats.median,
     q3: stats.q3,
-    max: Math.max(...values),
+    max: arrayMax(values),
     lowerWhisker: inlierSorted[0],
     upperWhisker: inlierSorted[inlierSorted.length - 1],
     outliers,
@@ -1184,8 +1184,8 @@ export function buildSeriesPlot(args: Record<string, unknown>): PlotSpec {
     const yValues = groups.flatMap((group) => [group.lowerWhisker, group.q1, group.median, group.q3, group.upperWhisker, ...group.outliers]);
     const userYMin = parseNumber(args.y_min, NaN);
     const userYMax = parseNumber(args.y_max, NaN);
-    const autoYMin = Math.min(...yValues) - Math.max(1e-6, (Math.max(...yValues) - Math.min(...yValues)) * 0.1);
-    const autoYMax = Math.max(...yValues) + Math.max(1e-6, (Math.max(...yValues) - Math.min(...yValues)) * 0.1);
+    const autoYMin = arrayMin(yValues) - Math.max(1e-6, (arrayMax(yValues) - arrayMin(yValues)) * 0.1);
+    const autoYMax = arrayMax(yValues) + Math.max(1e-6, (arrayMax(yValues) - arrayMin(yValues)) * 0.1);
     return {
       title: safeTitle(args.title, "Box Plot"),
       xlabel: safeLabel(args.xlabel, "Group"),
@@ -1490,16 +1490,16 @@ export function buildSubplot(args: Record<string, unknown>): MultiPlotResult {
 
   // Compute union domains for shared axes
   if (sharedY) {
-    const allYMin = Math.min(...cells.map((c) => c.spec.yMin));
-    const allYMax = Math.max(...cells.map((c) => c.spec.yMax));
+    const allYMin = arrayMin(cells.map((c) => c.spec.yMin));
+    const allYMax = arrayMax(cells.map((c) => c.spec.yMax));
     for (const cell of cells) {
       cell.spec.yMin = allYMin;
       cell.spec.yMax = allYMax;
     }
   }
   if (sharedX) {
-    const allXMin = Math.min(...cells.map((c) => c.spec.xMin));
-    const allXMax = Math.max(...cells.map((c) => c.spec.xMax));
+    const allXMin = arrayMin(cells.map((c) => c.spec.xMin));
+    const allXMax = arrayMax(cells.map((c) => c.spec.xMax));
     for (const cell of cells) {
       cell.spec.xMin = allXMin;
       cell.spec.xMax = allXMax;

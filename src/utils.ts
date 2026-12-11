@@ -69,6 +69,23 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+/** Loop-based min/max: Math.min(...arr) overflows the call stack past ~125k items. */
+export function arrayMin(values: number[]): number {
+  let min = Infinity;
+  for (let i = 0; i < values.length; i += 1) {
+    if (values[i] < min) min = values[i];
+  }
+  return min;
+}
+
+export function arrayMax(values: number[]): number {
+  let max = -Infinity;
+  for (let i = 0; i < values.length; i += 1) {
+    if (values[i] > max) max = values[i];
+  }
+  return max;
+}
+
 export function parseNumber(value: unknown, fallback: number): number {
   if (value === null || value === undefined || value === "") return fallback;
   const num = Number(value);
