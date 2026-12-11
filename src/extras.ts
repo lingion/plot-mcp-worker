@@ -1492,13 +1492,26 @@ export function renderCircuitDiagramSvg(payload: Record<string, unknown>): strin
 }
 
 export function renderShape3DHtml(payload: Record<string, unknown>): string {
-  const shape = String(payload.shape || "cube");
+  // /shape3d.html accepts raw packed payloads without sanitizeShapePayload,
+  // so every interpolated value must be safe here: whitelist shape, restrict
+  // color to CSS-safe chars, coerce numbers to finite, and embed strings as
+  // JSON literals with "<" escaped so "</script>" can never break out.
+  const allowedShapes = new Set(["cube", "sphere", "cylinder", "cone", "vector3d", "surface3d"]);
+  const shapeRaw = String(payload.shape || "cube");
+  const shape = allowedShapes.has(shapeRaw) ? shapeRaw : "cube";
   const title = escapeXml(String(payload.title || "3D Shape"));
-  const color = escapeXml(String(payload.color || "#4f46e5"));
-  const size = Number(payload.size || 1);
-  const radius = Number(payload.radius || 1);
-  const height = Number(payload.height || 2);
-  const vector = Array.isArray(payload.vector) && payload.vector.length === 3 ? payload.vector.map((value) => Number(value)) : [1, 1, 1];
+  const colorRaw = String(payload.color || "#4f46e5");
+  const color = /^[#a-zA-Z0-9(),.%\s-]{1,32}$/.test(colorRaw) ? colorRaw : "#4f46e5";
+  const finiteOr = (value: unknown, fallback: number) => {
+    const num = Number(value);
+    return Number.isFinite(num) ? num : fallback;
+  };
+  const size = finiteOr(payload.size || 1, 1);
+  const radius = finiteOr(payload.radius || 1, 1);
+  const height = finiteOr(payload.height || 2, 2);
+  const vector = Array.isArray(payload.vector) && payload.vector.length === 3
+    ? payload.vector.map((value) => finiteOr(value, 1))
+    : [1, 1, 1];
   const scenePayload = JSON.stringify({
     expr: String(payload.expr || "sin(x) * cos(y)"),
     x_min: Number(payload.x_min ?? -3),
@@ -1515,7 +1528,7 @@ export function renderShape3DHtml(payload: Record<string, unknown>): string {
     lines: Array.isArray(payload.lines) ? payload.lines : [],
     points: Array.isArray(payload.points) ? payload.points : [],
     palette: DEFAULT_PALETTE,
-  });
+  }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
   return `<!doctype html>
 <html><head><meta charset="utf-8"><title>${title}</title>
 <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"><\/script>
@@ -1523,8 +1536,8 @@ export function renderShape3DHtml(payload: Record<string, unknown>): string {
 <style>body{font-family:${DEFAULT_FONT_FAMILY};margin:0;padding:24px;background:#fff;color:#111827}h2{margin:0 0 16px;font-size:24px;font-weight:600}#plot{width:100%;height:80vh}</style>
 </head><body><h2>${title}</h2><div id="plot"></div>
 <script>
-const color='${color}';
-const shape='${shape}';
+const color=${JSON.stringify(color)};
+const shape=${JSON.stringify(shape)};
 const scene=${scenePayload};
 const parser = new exprEval.Parser({
   allowMemberAccess:false,
