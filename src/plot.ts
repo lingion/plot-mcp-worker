@@ -731,7 +731,14 @@ function calculateBounds(series: NormalizedSeries[], annotations: PlotAnnotation
     }
   }
 
-    let xMin = xs.length ? arrayMin(xs) : -1;
+  // Log axis: only positive y values are representable. Filter before bounds
+  // so padding/symmetry never drag the domain across zero (log10 undefined).
+  if (yScale === "log") {
+    ys = ys.filter((v) => v > 0);
+    if (ys.length === 0) throw new Error("y_scale=log requires at least one positive y value");
+  }
+
+  let xMin = xs.length ? arrayMin(xs) : -1;
   let xMax = xs.length ? arrayMax(xs) : 1;
   let yMin = ys.length ? arrayMin(ys) : -1;
   let yMax = ys.length ? arrayMax(ys) : 1;
