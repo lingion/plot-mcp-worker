@@ -3138,9 +3138,10 @@ function buildSpecFromPayload(payload: Record<string, unknown>): PlotSpec {
   if (path === "/plot_series") return buildSeriesPlot(cleaned);
   if (path === "/plot_bar") return buildBarChart(cleaned);
   if (path === "/multi_plot") {
-    const result = buildSubplot(cleaned);
-    const svg = renderMultiPlotSvg(result);
-    return { ok: true, status: 200, data: { svg_url: `/multi_plot?spec=${encodeURIComponent(JSON.stringify(result))}` } };
+    // Subplots are rendered by renderMultiPlotSvg(MultiPlotResult), not the
+    // single-PlotSpec pipeline — this path is only reachable via crafted
+    // payloads; reject with a pointer to the dedicated endpoint.
+    throw new Error("multi_plot payloads must be requested via /multi_plot?spec=...");
   }
   throw new Error("invalid plot path");
 }

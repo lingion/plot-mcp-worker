@@ -188,10 +188,9 @@ function applyOneTransform(
 // ── Normalize ────────────────────────────────────────────────────────────────
 
 function applyNormalize(s: NormalizedSeries, t: NormalizeTransform, warnings: string[]): NormalizedSeries {
-  if (s.type === "hist" || s.type === "box" || s.type === "pie") {
-    warn(`normalize: not supported for ${s.type} series; skipped.`, warnings);
-    return s;
-  }
+  // hist/box/pie are resolved into dedicated PlotSpec modes before transforms
+  // run, so NormalizedSeries.type never carries them — the guard was dead code
+  // that also failed strict type checking (TS2367).
   if (s.errorExt !== undefined || s.error) {
     warn(`normalize skipped: not supported when series has error bars`, warnings);
     return s;
@@ -1447,9 +1446,10 @@ function buildOneSubplot(args: Record<string, unknown>): PlotSpec {
   const barStyle = hasBar ? (args.bar_style === "stacked" ? "stacked" as BarMode : "grouped" as BarMode) : undefined;
   const yScale = args.y_scale === "log" ? "log" as AxisScale : "linear" as AxisScale;
 
-  // Apply transforms
-  const warnings: string[] = [];
-  const transformedSeries = series.map(s => applySeriesTransforms(s, warnings));
+  // Apply transforms (bridge plain string warnings to structured TransformWarning)
+  const strWarnings: string[] = [];
+  const transformedSeries = series.map(s => applySeriesTransforms(s, strWarnings));
+  const warnings: TransformWarning[] = strWarnings.map((message) => ({ type: "transform", message }));
 
   return {
     title: safeTitle(args.title, ""),
