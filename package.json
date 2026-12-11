@@ -7,6 +7,7 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "check": "tsc --noEmit",
+    "test": "node scripts/unit.mjs",
     "test:smoke": "node scripts/smoke.mjs",
     "probe:force-analysis": "node scripts/local-force-analysis-probe.mjs",
     "check:force-drift": "node scripts/force-analysis-drift-check.mjs",
