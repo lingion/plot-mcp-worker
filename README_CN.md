@@ -600,7 +600,33 @@ x = ±1 处的垂直渐近线标记。极点间隙无伪影。
 ]
 ```
 
-大数据集自动降采样（minmax 算法保留视觉极值）。
+### 自动降采样
+
+超过 **20,000 点**的序列会自动降采样到上限以内，无需任何配置：
+
+- 等距抽稀；首尾点与全局 min/max 极值点永远保留。
+- 多序列各自独立处理；未超限的序列逐点原样保留。
+- 逐点误差数组随抽稀同步重索引，保持点-误差对齐。
+- 在用户显式 `transforms` 之后执行：手动 `downsample` 变换已把点数降到上限内时，自动降采样不再介入。
+
+响应中如实标注降采样结果：
+
+```json
+{
+  "downsampled": true,
+  "downsample": {
+    "method": "uniform",
+    "maxPoints": 20000,
+    "series": [{"name": "wave", "input": 200000, "output": 20000}]
+  },
+  "warnings": [
+    {"type": "downsample", "message": "series \"wave\" auto-downsampled from 200000 to 20000 points (limit 20000)",
+     "detail": {"series": "wave", "input": 200000, "output": 20000, "maxPoints": 20000}}
+  ]
+}
+```
+
+需要保留全部点（旧行为）时，在 `plot_series` 或 `multi_plot` 上传 `"downsample": "off"`（`multi_plot` 支持逐单元覆盖）。`off` 时超限数据原样通过，并沿用既有的 `performance` 警告。
 
 ---
 
@@ -621,7 +647,8 @@ x = ±1 处的垂直渐近线标记。极点间隙无伪影。
 ### 擅长的
 - 暗色主题默认值，不配置就好看
 - π 感知三角轴，自动检测
-- Minmax 降采样保留视觉极值
+- 超过 20,000 点自动降采样（等距抽稀，保留首尾与全局极值；`downsample: "off"` 可关闭）
+- 手动 minmax/uniform 降采样变换保留视觉极值
 - 结构化警告和调试追踪
 - 中文文字通过路径渲染（不依赖客户端字体）
 - 渐近线感知的函数绘图 + IQR 裁剪
