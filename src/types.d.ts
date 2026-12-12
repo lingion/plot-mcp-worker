@@ -1,9 +1,2 @@
-declare module "@resvg/resvg-wasm/index_bg.wasm" {
-  const wasm: ArrayBuffer;
-  export default wasm;
-}
-
-declare module "*.ttf" {
-  const fontData: ArrayBuffer;
-  export default fontData;
-}
+// Asset/untyped-module ambient declarations live in assets.d.ts (global scope).
+export {};

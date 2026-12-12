@@ -27,11 +27,41 @@ const pointSchema = {
   ],
 } as const;
 
+const seriesTransformSchema = {
+  type: "object",
+  properties: {
+    type: { type: "string", enum: ["normalize", "smooth", "filter", "rolling_average", "downsample"] },
+    method: { type: "string", enum: ["minmax", "zscore", "maxabs", "moving_average", "uniform"] },
+    target: { type: "string", enum: ["x", "y", "both"] },
+    window: { type: "integer", minimum: 2 },
+    op: { type: "string", enum: [">", ">=", "<", "<=", "==", "!="] },
+    value: { type: "number" },
+    maxPoints: { type: "integer", minimum: 2 },
+  },
+  required: ["type"],
+  additionalProperties: false,
+} as const;
+
+const seriesErrorSchema = {
+  anyOf: [
+    { type: "number", minimum: 0 },
+    { type: "array", items: { type: "number", minimum: 0 } },
+    {
+      type: "object",
+      properties: {
+        plus: { anyOf: [{ type: "number", minimum: 0 }, { type: "array", items: { type: "number", minimum: 0 } }] },
+        minus: { anyOf: [{ type: "number", minimum: 0 }, { type: "array", items: { type: "number", minimum: 0 } }] },
+      },
+      additionalProperties: false,
+    },
+  ],
+} as const;
+
 const plotSeriesItemSchema = {
   type: "object",
   properties: {
     name: { type: "string" },
-    type: { type: "string", enum: ["line", "scatter", "line+scatter", "hist", "box", "pie"] },
+    type: { type: "string", enum: ["line", "scatter", "line+scatter", "bar", "hist", "box", "pie"] },
     color: { type: "string" },
     points: {
       type: "array",
@@ -42,6 +72,10 @@ const plotSeriesItemSchema = {
     bins: { type: "integer", description: "Number of bins for histogram" },
     labels: { type: "array", items: { type: "string" }, description: "Labels for pie chart" },
     values: { type: "array", items: { type: "number" }, description: "Values for pie chart" },
+    error: seriesErrorSchema,
+    group: { type: "string", description: "Group label for grouped bars" },
+    stack: { type: "string", description: "Stack ID for stacked bars" },
+    transforms: { type: "array", items: seriesTransformSchema, description: "Data transforms applied in order before render" },
   },
   additionalProperties: false,
 } as const;
@@ -431,15 +465,6 @@ const TOOLS = [
     },
   },
   {
-    name: "plot_series",
-    description: "Plot custom point series.",
-    inputSchema: {
-      type: "object",
-      properties: { series: { type: "array", items: plotSeriesItemSchema, minItems: 1 }, title: { type: "string" }, xlabel: { type: "string" }, ylabel: { type: "string" }, grid: { type: "boolean", default: true }, annotations: { type: "array", items: plotAnnotationSchema } },
-      required: ["series"], additionalProperties: false,
-    },
-  },
-  {
     name: "plot_series_json",
     description: "Plot custom point series and return PNG/base64 payload.",
     inputSchema: {
@@ -620,8 +645,16 @@ const TOOLS = [
         ylabel: { type: "string" },
         grid: { type: "boolean", default: true },
         annotations: { type: "array", items: plotAnnotationSchema },
+        y_min: { type: "number" },
+        y_max: { type: "number" },
+        y_scale: { type: "string", enum: ["linear", "log"], default: "linear" },
+        bar_style: { type: "string", enum: ["grouped", "stacked"], default: "grouped" },
+        debug: { type: "boolean", default: false, description: "Include transform pipeline trace in response" },
+        transform_policy: { type: "string", enum: ["strict", "best-effort"], default: "best-effort", description: "strict fails on unsupported transforms" },
+        transformPolicy: { type: "string", enum: ["strict", "best-effort"], description: "camelCase alias of transform_policy" },
         render: { type: "object", properties: { format: { type: "string", enum: ["png", "svg", "json", "link", "html"] } }, additionalProperties: false },
       },
+      required: ["series"],
       additionalProperties: false,
     },
   },
@@ -693,12 +726,27 @@ const TOOLS = [
   },
   {
     name: "analysis",
-    description: "Statistical analysis and data summaries. (Phase 1: placeholder — not yet wired.)",
+    description: "Statistical analysis: describe (summary stats of data), corr (Pearson matrix across series), groupby (per-group stats of data by groups).",
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["describe", "corr", "groupby"] },
-        data: { type: "array", items: { type: "number" } },
+        action: { type: "string", enum: ["describe", "corr", "groupby"], default: "describe" },
+        data: { type: "array", items: { type: "number" }, description: "Numeric data for describe/groupby" },
+        series: {
+          type: "array",
+          description: "Named numeric series for corr (equal lengths, >= 2 series)",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              data: { type: "array", items: { type: "number" } },
+            },
+            required: ["data"],
+            additionalProperties: false,
+          },
+          minItems: 2,
+        },
+        groups: { type: "array", items: { type: "string" }, description: "Group label per data element for groupby (same length as data)" },
         render: { type: "object", properties: { format: { type: "string", enum: ["png", "svg", "json", "link", "html"] } }, additionalProperties: false },
       },
       additionalProperties: false,
@@ -2253,7 +2301,7 @@ function normalizePayload(args: Record<string, unknown>, path: string): Record<s
     bar_style: args.bar_style,
     categories: args.categories,
     debug: args.debug,
-    transform_policy: args.transform_policy,
+    transform_policy: args.transform_policy ?? args.transformPolicy,
   };
 }
 
@@ -3090,9 +3138,10 @@ function buildSpecFromPayload(payload: Record<string, unknown>): PlotSpec {
   if (path === "/plot_series") return buildSeriesPlot(cleaned);
   if (path === "/plot_bar") return buildBarChart(cleaned);
   if (path === "/multi_plot") {
-    const result = buildSubplot(cleaned);
-    const svg = renderMultiPlotSvg(result);
-    return { ok: true, status: 200, data: { svg_url: `/multi_plot?spec=${encodeURIComponent(JSON.stringify(result))}` } };
+    // Subplots are rendered by renderMultiPlotSvg(MultiPlotResult), not the
+    // single-PlotSpec pipeline — this path is only reachable via crafted
+    // payloads; reject with a pointer to the dedicated endpoint.
+    throw new Error("multi_plot payloads must be requested via /multi_plot?spec=...");
   }
   throw new Error("invalid plot path");
 }

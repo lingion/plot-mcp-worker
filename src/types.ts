@@ -8,6 +8,8 @@
 
 export type RenderFormat = "png" | "svg" | "json" | "link" | "html";
 
+export type AxisScale = "linear" | "log";
+
 export interface RenderOpts {
   format?: RenderFormat; // default varies by tool
 }

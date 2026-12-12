@@ -1,6 +1,6 @@
 import { Parser } from "expr-eval";
-import { DEFAULT_PALETTE, MAX_EXPR_LENGTH, MAX_LABEL_LENGTH, MAX_POINTS, MAX_SERIES, MAX_TITLE_LENGTH, MIN_POINTS } from "./constants";
-import { clamp, ensureArray, limitText, parseInteger, parseNumber } from "./utils";
+import { DEFAULT_PALETTE, MAX_EXPR_LENGTH, MAX_LABEL_LENGTH, MAX_POINTS, MAX_SERIES, MAX_SUBPLOT_CELLS, MAX_SUBPLOT_COLS, MAX_SUBPLOT_GAP, MAX_SUBPLOT_ROWS, MAX_TITLE_LENGTH, MIN_POINTS } from "./constants";
+import { arrayMax, arrayMin, clamp, ensureArray, limitText, parseInteger, parseNumber } from "./utils";
 
 export type PlotPoint = { x: number; y: number };
 export type PlotSeriesType = "line" | "scatter" | "line+scatter" | "bar";
@@ -105,7 +105,7 @@ export function applySeriesTransformsWithTrace(
     const skipped = _warnings.length > warnBefore; // transform emitted a warning → it was skipped/partial
     stages.push({
       name: transformStageName(t),
-      method: t.method ?? t.window ? String(t.window ?? "") : undefined,
+      method: t.type === "smooth" || t.type === "rolling_average" ? String(t.window ?? 3) : undefined,
       input: before,
       output: after,
       detail: buildStageDetail(t),
@@ -188,10 +188,9 @@ function applyOneTransform(
 // ── Normalize ────────────────────────────────────────────────────────────────
 
 function applyNormalize(s: NormalizedSeries, t: NormalizeTransform, warnings: string[]): NormalizedSeries {
-  if (s.type === "hist" || s.type === "box" || s.type === "pie") {
-    warn(`normalize: not supported for ${s.type} series; skipped.`, warnings);
-    return s;
-  }
+  // hist/box/pie are resolved into dedicated PlotSpec modes before transforms
+  // run, so NormalizedSeries.type never carries them — the guard was dead code
+  // that also failed strict type checking (TS2367).
   if (s.errorExt !== undefined || s.error) {
     warn(`normalize skipped: not supported when series has error bars`, warnings);
     return s;
@@ -213,8 +212,8 @@ function applyNormalize(s: NormalizedSeries, t: NormalizeTransform, warnings: st
 
 function normalizeArray(vals: number[], method: "minmax" | "zscore" | "maxabs"): number[] {
   if (method === "minmax") {
-    const mn = Math.min(...vals);
-    const mx = Math.max(...vals);
+    const mn = arrayMin(vals);
+    const mx = arrayMax(vals);
     if (mx === mn) return vals.map(() => 0.5);
     return vals.map(v => (v - mn) / (mx - mn));
   }
@@ -227,7 +226,7 @@ function normalizeArray(vals: number[], method: "minmax" | "zscore" | "maxabs"):
     return vals.map(v => (v - mean) / std);
   }
   // maxabs
-  const maxAbs = Math.max(...vals.map(Math.abs));
+  const maxAbs = arrayMax(vals.map(Math.abs));
   if (maxAbs === 0) return vals.map(() => 0);
   return vals.map(v => v / maxAbs);
 }
@@ -401,7 +400,7 @@ export type TransformType = "normalize" | "smooth" | "filter" | "rolling_average
 export interface NormalizeTransform {
   type: "normalize";
   method?: "minmax" | "zscore" | "maxabs";
-  target?: "x" | "y";
+  target?: "x" | "y" | "both";
 }
 
 export interface SmoothTransform {
@@ -426,7 +425,7 @@ export interface RollingAverageTransform {
 
 export interface DownsampleTransform {
   type: "downsample";
-  method?: "uniform";
+  method?: "uniform" | "minmax";
   maxPoints: number;
 }
 
@@ -731,10 +730,17 @@ function calculateBounds(series: NormalizedSeries[], annotations: PlotAnnotation
     }
   }
 
-    let xMin = xs.length ? Math.min(...xs) : -1;
-  let xMax = xs.length ? Math.max(...xs) : 1;
-  let yMin = ys.length ? Math.min(...ys) : -1;
-  let yMax = ys.length ? Math.max(...ys) : 1;
+  // Log axis: only positive y values are representable. Filter before bounds
+  // so padding/symmetry never drag the domain across zero (log10 undefined).
+  if (yScale === "log") {
+    ys = ys.filter((v) => v > 0);
+    if (ys.length === 0) throw new Error("y_scale=log requires at least one positive y value");
+  }
+
+  let xMin = xs.length ? arrayMin(xs) : -1;
+  let xMax = xs.length ? arrayMax(xs) : 1;
+  let yMin = ys.length ? arrayMin(ys) : -1;
+  let yMax = ys.length ? arrayMax(ys) : 1;
 
   // Clamp extreme y-values for expression plots (e.g., tan(x) near asymptotes)
   // Use IQR-based outlier detection: discard values beyond 3×IQR from quartiles
@@ -748,8 +754,8 @@ function calculateBounds(series: NormalizedSeries[], annotations: PlotAnnotation
       const upperBound = q3 + 3 * iqr;
       const clamped = ys.filter(v => v >= lowerBound && v <= upperBound);
       if (clamped.length > sorted.length * 0.5) {
-        yMin = Math.min(...clamped);
-        yMax = Math.max(...clamped);
+        yMin = arrayMin(clamped);
+        yMax = arrayMax(clamped);
       }
     }
   }
@@ -966,11 +972,11 @@ function buildBoxGroup(record: Record<string, unknown>, index: number): BoxPlotG
     name: safeLabel(record.name, `Group ${index + 1}`),
     color: typeof record.color === "string" && record.color ? record.color : DEFAULT_PALETTE[index % DEFAULT_PALETTE.length],
     values,
-    min: Math.min(...values),
+    min: arrayMin(values),
     q1: stats.q1,
     median: stats.median,
     q3: stats.q3,
-    max: Math.max(...values),
+    max: arrayMax(values),
     lowerWhisker: inlierSorted[0],
     upperWhisker: inlierSorted[inlierSorted.length - 1],
     outliers,
@@ -1184,8 +1190,8 @@ export function buildSeriesPlot(args: Record<string, unknown>): PlotSpec {
     const yValues = groups.flatMap((group) => [group.lowerWhisker, group.q1, group.median, group.q3, group.upperWhisker, ...group.outliers]);
     const userYMin = parseNumber(args.y_min, NaN);
     const userYMax = parseNumber(args.y_max, NaN);
-    const autoYMin = Math.min(...yValues) - Math.max(1e-6, (Math.max(...yValues) - Math.min(...yValues)) * 0.1);
-    const autoYMax = Math.max(...yValues) + Math.max(1e-6, (Math.max(...yValues) - Math.min(...yValues)) * 0.1);
+    const autoYMin = arrayMin(yValues) - Math.max(1e-6, (arrayMax(yValues) - arrayMin(yValues)) * 0.1);
+    const autoYMax = arrayMax(yValues) + Math.max(1e-6, (arrayMax(yValues) - arrayMin(yValues)) * 0.1);
     return {
       title: safeTitle(args.title, "Box Plot"),
       xlabel: safeLabel(args.xlabel, "Group"),
@@ -1298,7 +1304,16 @@ export function buildSeriesPlot(args: Record<string, unknown>): PlotSpec {
     warnings.push({ type: "performance", message: "large dataset without downsampling may impact rendering", detail: { points: totalRawPoints } });
   }
 
+  const policyRaw = args.transform_policy ?? args.transformPolicy;
+  const policy: TransformPolicy | undefined = (policyRaw === "strict" || policyRaw === "best-effort") ? policyRaw : undefined;
+  const warnBeforeTransforms = warnings.length;
   const { transformedSeries, allStages } = collectSeriesTransforms(series, warnings, debug);
+  if (policy === "strict") {
+    const skipped = warnings.slice(warnBeforeTransforms).filter((w) => w.type === "transform");
+    if (skipped.length > 0) {
+      throw new Error(`transform_policy=strict: ${skipped[0].message}`);
+    }
+  }
   const transformedSpec: PlotSpec = {
     title: safeTitle(args.title, "Series Plot"),
     xlabel: safeLabel(args.xlabel, "x"),
@@ -1312,7 +1327,7 @@ export function buildSeriesPlot(args: Record<string, unknown>): PlotSpec {
     ...calculateBounds(transformedSeries, annotations, barStyle, yScale),
     warnings: warnings.length > 0 ? warnings : undefined,
     debug: debug && allStages.length > 0 ? { stages: allStages } : undefined,
-    transform_policy: (args.transform_policy === "strict" || args.transform_policy === "best-effort") ? args.transform_policy : undefined,
+    transform_policy: policy,
   };
   return transformedSpec;
 }
@@ -1431,9 +1446,10 @@ function buildOneSubplot(args: Record<string, unknown>): PlotSpec {
   const barStyle = hasBar ? (args.bar_style === "stacked" ? "stacked" as BarMode : "grouped" as BarMode) : undefined;
   const yScale = args.y_scale === "log" ? "log" as AxisScale : "linear" as AxisScale;
 
-  // Apply transforms
-  const warnings: string[] = [];
-  const transformedSeries = series.map(s => applySeriesTransforms(s, warnings));
+  // Apply transforms (bridge plain string warnings to structured TransformWarning)
+  const strWarnings: string[] = [];
+  const transformedSeries = series.map(s => applySeriesTransforms(s, strWarnings));
+  const warnings: TransformWarning[] = strWarnings.map((message) => ({ type: "transform", message }));
 
   return {
     title: safeTitle(args.title, ""),
@@ -1454,9 +1470,13 @@ export function buildSubplot(args: Record<string, unknown>): MultiPlotResult {
   const rows = Math.max(1, parseInteger(args.rows, 2));
   const cols = Math.max(1, parseInteger(args.cols, 2));
   const gap = Math.max(0, parseInteger(args.gap, 20));
+  if (rows > MAX_SUBPLOT_ROWS) throw new Error(`too many subplot rows (max ${MAX_SUBPLOT_ROWS})`);
+  if (cols > MAX_SUBPLOT_COLS) throw new Error(`too many subplot cols (max ${MAX_SUBPLOT_COLS})`);
+  if (gap > MAX_SUBPLOT_GAP) throw new Error(`subplot gap too large (max ${MAX_SUBPLOT_GAP})`);
   const sharedX = Boolean(args.sharedX);
   const sharedY = Boolean(args.sharedY);
   const rawPlots = ensureArray<unknown>(args.plots);
+  if (rawPlots.length > MAX_SUBPLOT_CELLS) throw new Error(`too many subplot cells (max ${MAX_SUBPLOT_CELLS})`);
 
   // Constants for single-plot dimensions
   const OUTER_W = 800;
@@ -1470,6 +1490,8 @@ export function buildSubplot(args: Record<string, unknown>): MultiPlotResult {
     const plot = (rawPlot && typeof rawPlot === "object") ? rawPlot as Record<string, unknown> : {};
     const row = parseInteger(plot.row, Math.floor(index / cols));
     const col = parseInteger(plot.col, index % cols);
+    if (row < 0 || row >= rows) throw new Error(`plot ${index + 1} row ${row} out of range (0..${rows - 1})`);
+    if (col < 0 || col >= cols) throw new Error(`plot ${index + 1} col ${col} out of range (0..${cols - 1})`);
     const subArgs: Record<string, unknown> = {
       ...plot,
       title: plot.title,
@@ -1490,16 +1512,16 @@ export function buildSubplot(args: Record<string, unknown>): MultiPlotResult {
 
   // Compute union domains for shared axes
   if (sharedY) {
-    const allYMin = Math.min(...cells.map((c) => c.spec.yMin));
-    const allYMax = Math.max(...cells.map((c) => c.spec.yMax));
+    const allYMin = arrayMin(cells.map((c) => c.spec.yMin));
+    const allYMax = arrayMax(cells.map((c) => c.spec.yMax));
     for (const cell of cells) {
       cell.spec.yMin = allYMin;
       cell.spec.yMax = allYMax;
     }
   }
   if (sharedX) {
-    const allXMin = Math.min(...cells.map((c) => c.spec.xMin));
-    const allXMax = Math.max(...cells.map((c) => c.spec.xMax));
+    const allXMin = arrayMin(cells.map((c) => c.spec.xMin));
+    const allXMax = arrayMax(cells.map((c) => c.spec.xMax));
     for (const cell of cells) {
       cell.spec.xMin = allXMin;
       cell.spec.xMax = allXMax;
