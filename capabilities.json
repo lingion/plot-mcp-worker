@@ -82,6 +82,7 @@
       "params": {
         "series": [{ "name": "string", "type": "line|scatter|line+scatter", "points": "[[x,y], ...]", "color": "string" }],
         "title": "string", "xlabel": "string", "ylabel": "string",
+        "downsample": "auto|off, default auto — 超过 20000 点的序列自动等距降采样(保留首尾与全局极值, 响应标注 downsampled 与原/后点数); off 保留全部点",
         "render": { "format": "png|svg|json|link" }
       },
       "example": {

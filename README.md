@@ -617,7 +617,33 @@ Pipeline transforms on data series:
 ]
 ```
 
-Downsampling is automatic for large datasets (minmax algorithm preserves visual extrema).
+### Automatic Downsampling
+
+Series above **20,000 points** are automatically downsampled to the limit — no configuration needed:
+
+- Evenly spaced selection; the first/last points and the global min/max y points are always kept.
+- Each series is handled independently; series at or below the limit pass through untouched.
+- Per-point error arrays are reindexed to stay aligned with the kept points.
+- Runs after your explicit `transforms`, so a manual `downsample` transform that already fits the limit prevents the automatic pass.
+
+The response tells you exactly what happened:
+
+```json
+{
+  "downsampled": true,
+  "downsample": {
+    "method": "uniform",
+    "maxPoints": 20000,
+    "series": [{"name": "wave", "input": 200000, "output": 20000}]
+  },
+  "warnings": [
+    {"type": "downsample", "message": "series \"wave\" auto-downsampled from 200000 to 20000 points (limit 20000)",
+     "detail": {"series": "wave", "input": 200000, "output": 20000, "maxPoints": 20000}}
+  ]
+}
+```
+
+To keep every point (legacy behavior), set `"downsample": "off"` on `plot_series` or `multi_plot` (per-plot override supported in `multi_plot`). With `off`, oversized data is passed through unchanged and the usual `performance` warning is emitted instead.
 
 ---
 
@@ -638,7 +664,8 @@ Three formats:
 ### What works well
 - Dark-theme defaults that look good without configuration
 - π-aware trig axes with automatic detection
-- Minmax downsampling that preserves visual extrema
+- Automatic downsampling above 20,000 points per series (evenly spaced, keeps first/last and global extrema; `downsample: "off"` opts out)
+- Manual minmax/uniform downsample transforms that preserve visual extrema
 - Structured warnings and debug traces for observability
 - CJK text via path-based rendering (no client font dependency)
 - Asymptote-aware function plotting with IQR bounds clamping

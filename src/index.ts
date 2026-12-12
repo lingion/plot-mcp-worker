@@ -442,6 +442,7 @@ const TOOLS = [
         gap: { type: "integer", default: 20, description: "Pixel gap between cells" },
         sharedX: { type: "boolean", default: false, description: "Share same x-axis domain across all subplots" },
         sharedY: { type: "boolean", default: false, description: "Share same y-axis domain across all subplots" },
+        downsample: { type: "string", enum: ["auto", "off"], default: "auto", description: "auto: series above 20000 points per cell are automatically downsampled (evenly spaced, first/last and global min/max kept). off: keep all points. Per-plot override supported." },
         title: { type: "string", description: "Overall title" },
         plots: {
           type: "array",
@@ -454,6 +455,7 @@ const TOOLS = [
               xlabel: { type: "string" },
               ylabel: { type: "string" },
               y_scale: { type: "string", enum: ["linear", "log"] },
+              downsample: { type: "string", enum: ["auto", "off"], description: "Per-cell override of the top-level downsample switch" },
               series: { type: "array", items: plotSeriesItemSchema, minItems: 1 },
             },
             required: ["series"],
@@ -652,6 +654,7 @@ const TOOLS = [
         debug: { type: "boolean", default: false, description: "Include transform pipeline trace in response" },
         transform_policy: { type: "string", enum: ["strict", "best-effort"], default: "best-effort", description: "strict fails on unsupported transforms" },
         transformPolicy: { type: "string", enum: ["strict", "best-effort"], description: "camelCase alias of transform_policy" },
+        downsample: { type: "string", enum: ["auto", "off"], default: "auto", description: "auto: series above 20000 points are automatically downsampled (evenly spaced, first/last and global min/max kept; response marks downsampled:true with original/kept counts). off: keep all points." },
         render: { type: "object", properties: { format: { type: "string", enum: ["png", "svg", "json", "link", "html"] } }, additionalProperties: false },
       },
       required: ["series"],
@@ -2302,6 +2305,7 @@ function normalizePayload(args: Record<string, unknown>, path: string): Record<s
     categories: args.categories,
     debug: args.debug,
     transform_policy: args.transform_policy ?? args.transformPolicy,
+    downsample: args.downsample,
   };
 }
 
@@ -2413,6 +2417,11 @@ async function pngLinkPayload(args: Record<string, unknown>, path: string, origi
   }
   if ((spec as any)?.transform_policy) {
     result.transform_policy = (spec as any).transform_policy;
+  }
+  // Surface auto-downsampling so consumers can see original vs kept point counts
+  if ((spec as any)?.downsampled) {
+    result.downsampled = true;
+    result.downsample = (spec as any).downsample;
   }
   return result;
 }

@@ -369,6 +369,96 @@ function applyDownsample(s: NormalizedSeries, t: DownsampleTransform, warnings: 
   return { ...s, points: result };
 }
 
+// ── Auto-downsampling (limit guard) ──────────────────────────────────────────
+// Runs after the user transform pipeline: any series still above MAX_POINTS is
+// reduced to MAX_POINTS via evenly spaced selection that always keeps the
+// first/last points and the global min/max y points. Per-point error arrays are
+// reindexed to stay aligned. "off" disables the pass entirely (legacy behavior).
+
+function parseDownsampleMode(value: unknown): DownsampleMode {
+  return value === "off" ? "off" : "auto";
+}
+
+/**
+ * Evenly spaced index selection over [0, n-1] that always includes first, last,
+ * and the given pinned indices, with a hard cap of maxPoints total: pinned
+ * indices occupy slots first, the uniform grid fills the remaining budget and
+ * skips grid points already covered by (or adjacent to) a pinned index.
+ */
+function selectDownsampleIndices(n: number, maxPoints: number, pinned: number[]): number[] {
+  const pinnedSet = new Set<number>(pinned.filter((idx) => idx >= 0 && idx < n));
+  const budget = maxPoints - pinnedSet.size;
+  const chosen = new Set<number>(pinnedSet);
+  if (budget > 0) {
+    const step = (n - 1) / (budget + 1);
+    for (let i = 1; i <= budget; i++) {
+      let idx = Math.round(i * step);
+      // Shift away from pinned/already-chosen indices so the cap stays exact
+      let offset = 0;
+      while (chosen.has(idx) && offset < n) {
+        offset += 1;
+        const up = idx + offset, down = idx - offset;
+        if (up < n && !chosen.has(up)) { idx = up; break; }
+        if (down >= 0 && !chosen.has(down)) { idx = down; break; }
+      }
+      if (!chosen.has(idx)) chosen.add(idx);
+    }
+  }
+  return Array.from(chosen).sort((a, b) => a - b);
+}
+
+function autoDownsampleSeries(s: NormalizedSeries): { series: NormalizedSeries; record: DownsampleRecord } | null {
+  const n = s.points.length;
+  if (n <= MAX_POINTS) return null;
+  // Global y extrema — index loop, no spread (stack-safe for very large series)
+  let minIdx = 0, maxIdx = 0;
+  for (let i = 1; i < n; i++) {
+    if (s.points[i].y < s.points[minIdx].y) minIdx = i;
+    if (s.points[i].y > s.points[maxIdx].y) maxIdx = i;
+  }
+  const indices = selectDownsampleIndices(n, MAX_POINTS, [0, n - 1, minIdx, maxIdx]);
+  const points = indices.map((idx) => s.points[idx]);
+  const out: NormalizedSeries = { ...s, points };
+  // Reindex per-point error arrays so point k still carries its original error
+  if (Array.isArray(s.error)) out.error = indices.map((idx) => s.error![idx]);
+  if (Array.isArray(s.errorExt)) {
+    out.errorExt = indices.map((idx) => (s.errorExt as number[])[idx]);
+  } else if (s.errorExt && typeof s.errorExt === "object") {
+    const ext = s.errorExt as { plus?: number | number[]; minus?: number | number[] };
+    const remapped: { plus?: number | number[]; minus?: number | number[] } = {};
+    if (Array.isArray(ext.plus)) remapped.plus = indices.map((idx) => (ext.plus as number[])[idx]);
+    else if (ext.plus !== undefined) remapped.plus = ext.plus;
+    if (Array.isArray(ext.minus)) remapped.minus = indices.map((idx) => (ext.minus as number[])[idx]);
+    else if (ext.minus !== undefined) remapped.minus = ext.minus;
+    out.errorExt = remapped;
+  }
+  return { series: out, record: { name: s.name, input: n, output: points.length } };
+}
+
+/** Apply the auto-downsample pass to every series; returns reduced series plus per-series records. */
+function applyAutoDownsample(
+  series: NormalizedSeries[],
+  mode: DownsampleMode
+): { series: NormalizedSeries[]; records: DownsampleRecord[] } {
+  if (mode === "off") return { series, records: [] };
+  const records: DownsampleRecord[] = [];
+  const out = series.map((s) => {
+    const result = autoDownsampleSeries(s);
+    if (!result) return s;
+    records.push(result.record);
+    return result.series;
+  });
+  return { series: out, records };
+}
+
+function downsampleWarnings(records: DownsampleRecord[]): TransformWarning[] {
+  return records.map((r) => ({
+    type: "downsample" as const,
+    message: `series "${r.name}" auto-downsampled from ${r.input} to ${r.output} points (limit ${MAX_POINTS})`,
+    detail: { series: r.name, input: r.input, output: r.output, maxPoints: MAX_POINTS },
+  }));
+}
+
 export interface HistogramBin {
   x0: number;
   x1: number;
@@ -441,7 +531,7 @@ export interface TransformWarnings {
 }
 
 export interface TransformWarning {
-  type: "transform" | "performance" | "scale";
+  type: "transform" | "performance" | "scale" | "downsample";
   message: string;
   detail?: Record<string, unknown>;
 }
@@ -460,6 +550,22 @@ export interface TransformDebug {
 }
 
 export type TransformPolicy = "strict" | "best-effort";
+
+/** Auto-downsampling switch: "auto" (default) reduces over-limit series to MAX_POINTS; "off" keeps every point. */
+export type DownsampleMode = "auto" | "off";
+
+/** Per-series record of an automatic downsampling pass (original vs kept point counts). */
+export interface DownsampleRecord {
+  name: string;
+  input: number;   // original point count
+  output: number;  // kept point count (<= MAX_POINTS)
+}
+
+export interface DownsampleInfo {
+  method: "uniform";  // evenly spaced selection, first/last and global min/max always kept
+  maxPoints: number;  // per-series cap (MAX_POINTS)
+  series: DownsampleRecord[];
+}
 
 export interface BoxPlotGroup {
   name: string;
@@ -581,6 +687,8 @@ export interface PlotSpec {
     total: number;
   };
   warnings?: TransformWarning[];  // non-fatal structured warnings
+  downsampled?: boolean;  // true when auto-downsampling reduced at least one series
+  downsample?: DownsampleInfo;  // per-series original/kept point counts (only when downsampled)
   debug?: TransformDebug;  // transform pipeline trace (only when debug:true in request)
   transform_policy?: TransformPolicy;  // "strict" | "best-effort" (default)
 }
@@ -1296,11 +1404,13 @@ export function buildSeriesPlot(args: Record<string, unknown>): PlotSpec {
   const warnings: TransformWarning[] = [];
   const debug = (args.debug === true);
 
-  // P4: large dataset guard
+  // P4: large dataset guard — only when auto-downsampling is disabled or cannot help
+  const downsampleMode = parseDownsampleMode(args.downsample);
   const totalRawPoints = series.reduce((sum, s) => sum + (s.points?.length ?? 0), 0);
   const LARGE_DATASET = 5000;
   const hasDownsample = series.some(s => Array.isArray(s.transforms) && s.transforms.some((t: any) => t.type === "downsample"));
-  if (totalRawPoints > LARGE_DATASET && !hasDownsample) {
+  const anyOverLimit = series.some(s => (s.points?.length ?? 0) > MAX_POINTS);
+  if (totalRawPoints > LARGE_DATASET && !hasDownsample && (downsampleMode === "off" || !anyOverLimit)) {
     warnings.push({ type: "performance", message: "large dataset without downsampling may impact rendering", detail: { points: totalRawPoints } });
   }
 
@@ -1314,18 +1424,23 @@ export function buildSeriesPlot(args: Record<string, unknown>): PlotSpec {
       throw new Error(`transform_policy=strict: ${skipped[0].message}`);
     }
   }
+  // Auto-downsample any series still above MAX_POINTS after user transforms
+  const { series: finalSeries, records: downsampleRecords } = applyAutoDownsample(transformedSeries, downsampleMode);
+  warnings.push(...downsampleWarnings(downsampleRecords));
   const transformedSpec: PlotSpec = {
     title: safeTitle(args.title, "Series Plot"),
     xlabel: safeLabel(args.xlabel, "x"),
     ylabel: safeLabel(args.ylabel, "y"),
     grid: args.grid === undefined ? true : Boolean(args.grid),
-    series: transformedSeries,
+    series: finalSeries,
     annotations,
     mode: hasBar ? "bar" : "xy",
     barStyle,
     yScale,
-    ...calculateBounds(transformedSeries, annotations, barStyle, yScale),
+    ...calculateBounds(finalSeries, annotations, barStyle, yScale),
     warnings: warnings.length > 0 ? warnings : undefined,
+    downsampled: downsampleRecords.length > 0 ? true : undefined,
+    downsample: downsampleRecords.length > 0 ? { method: "uniform", maxPoints: MAX_POINTS, series: downsampleRecords } : undefined,
     debug: debug && allStages.length > 0 ? { stages: allStages } : undefined,
     transform_policy: policy,
   };
@@ -1451,18 +1566,25 @@ function buildOneSubplot(args: Record<string, unknown>): PlotSpec {
   const transformedSeries = series.map(s => applySeriesTransforms(s, strWarnings));
   const warnings: TransformWarning[] = strWarnings.map((message) => ({ type: "transform", message }));
 
+  // Auto-downsample over-limit series (same contract as buildSeriesPlot)
+  const downsampleMode = parseDownsampleMode(args.downsample);
+  const { series: finalSeries, records: downsampleRecords } = applyAutoDownsample(transformedSeries, downsampleMode);
+  warnings.push(...downsampleWarnings(downsampleRecords));
+
   return {
     title: safeTitle(args.title, ""),
     xlabel: safeLabel(args.xlabel, "x"),
     ylabel: safeLabel(args.ylabel, "y"),
     grid: true,
-    series: transformedSeries,
+    series: finalSeries,
     annotations: [],
     mode: hasBar ? "bar" : "xy",
     barStyle,
     yScale,
-    ...calculateBounds(transformedSeries, [], barStyle, yScale),
+    ...calculateBounds(finalSeries, [], barStyle, yScale),
     warnings: warnings.length > 0 ? warnings : undefined,
+    downsampled: downsampleRecords.length > 0 ? true : undefined,
+    downsample: downsampleRecords.length > 0 ? { method: "uniform", maxPoints: MAX_POINTS, series: downsampleRecords } : undefined,
   };
 }
 
@@ -1498,6 +1620,7 @@ export function buildSubplot(args: Record<string, unknown>): MultiPlotResult {
       xlabel: plot.xlabel,
       ylabel: plot.ylabel,
       y_scale: plot.y_scale,
+      downsample: plot.downsample ?? args.downsample,
     };
     const spec = buildOneSubplot(subArgs);
     return {
